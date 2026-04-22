@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no,viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <!-- Android PWA Meta -->
+  <meta name="theme-color" content="#080b14" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="msapplication-TileColor" content="#080b14" />
+  <meta name="format-detection" content="telephone=no" />
+  <meta name="screen-orientation" content="portrait" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/jpeg" href="logo.jpg" />
+  <link rel="apple-touch-icon" href="logo.jpg" />
+  <title>Red Hat Panel — Firebase Manager</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="android.css" />
+</head>
+
+<body>
+  <!-- In-App Notification Banner (OTP/Priority SMS) -->
+  <div class="app-notification" id="app-notification" onclick="handleNotificationTap()">
+    <div class="app-notification-header">
+      <img src="logo.jpg" class="app-notification-icon" alt="">
+      <span class="app-notification-app">Red Hat Panel</span>
+      <span class="app-notification-time" id="notif-time">now</span>
+    </div>
+    <div class="app-notification-title" id="notif-title">New SMS</div>
+    <div class="app-notification-body" id="notif-body">Message content</div>
+    <div class="app-notification-otp" id="notif-otp" style="display:none"></div>
+  </div>
+
+  <!-- Pull to Refresh Indicator -->
+  <div class="ptr-indicator" id="ptr-indicator">🔄</div>
+
+  <!-- Security Lock Overlay -->
+  <div class="security-overlay" id="security-overlay">
+    <div class="security-lock-icon">🔒</div>
+    <div class="security-text">Red Hat Panel is locked<br>Tap to unlock</div>
+    <button class="security-unlock-btn" onclick="unlockApp()">Unlock Panel</button>
+  </div>
+
+  <!-- Auth Screen -->
+  <div id="auth-container" class="auth-screen">
+    <div class="animated-bg">
+      <div class="blob blob-1"></div>
+      <div class="blob blob-2"></div>
+      <div class="blob blob-3"></div>
+      <div class="grid-mesh"></div>
+      <div class="particles" id="particles-js"></div>
+    </div>
+    <div class="auth-card">
+      <div class="auth-logo-section">
+        <img src="logo.jpg" class="logo-img-large" alt="Red Hat Logo"
+          onerror="this.src='https://ui-avatars.com/api/?name=RH&background=ff4d4d&color=fff'">
+        <div class="auth-logo-text">
+          <div class="logo-title">Red Hat Panel</div>
+          <div class="logo-status">Admin Authentication Gateway</div>
+        </div>
+      </div>
+      <div id="signin-ui"></div>
+      <p class="auth-note">Admin access only. Unauthorized entry is logged.</p>
+    </div>
+  </div>
+
+  <div class="app-container" id="app-root" style="display: none;">
+
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="logo">
+          <img src="logo.jpg" class="logo-img" alt="Red Hat Logo"
+            onerror="this.src='https://ui-avatars.com/api/?name=RH&background=ff4d4d&color=fff'">
+          <div>
+            <div class="logo-title">Red Hat Panel</div>
+            <div class="logo-sub">Firebase Manager</div>
+          </div>
+        </div>
+      </div>
+      <nav class="nav-menu">
+        <a href="#" class="nav-item active" onclick="switchView('dashboard',this)"><span
+            class="nav-icon">🏠</span>Dashboard</a>
+        <a href="#" class="nav-item" onclick="switchView('devices',this)"><span class="nav-icon">📱</span>Devices<span
+            class="badge" id="b-devices">0</span></a>
+        <a href="#" class="nav-item" onclick="switchView('clients',this)"><span class="nav-icon">🏦</span>Clients<span
+            class="badge badge-yellow" id="b-clients">0</span></a>
+        <a href="#" class="nav-item" onclick="switchView('sms',this)"><span class="nav-icon">💬</span>SMS Inbox<span
+            class="badge badge-purple" id="b-sms">0</span></a>
+        <a href="#" class="nav-item" onclick="switchView('logins',this)"><span class="nav-icon">🔐</span>Login Logs<span
+            class="badge badge-cyan" id="b-logins">0</span></a>
+        <a href="#" class="nav-item" onclick="switchView('admin',this)"><span class="nav-icon">⚙️</span>Admin</a>
+        <div class="nav-divider"></div>
+        <a href="#" class="nav-item" onclick="switchView('online',this)"><span class="nav-icon">🟢</span>Online<span
+            class="badge" id="b-online">0</span></a>
+        <a href="#" class="nav-item" onclick="switchView('offline',this)"><span class="nav-icon">🔴</span>Offline<span
+            class="badge badge-red" id="b-offline">0</span></a>
+        <div class="nav-divider"></div>
+        <a href="#" class="nav-item" onclick="switchView('allsms',this)"><span class="nav-icon">🌍</span>All DB SMS<span
+            class="badge badge-purple" id="b-allsms">0</span></a>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="db-url-label">🔗 Active Database</div>
+        <select class="db-selector" id="db-selector" onchange="window.switchDatabase(this.value)"></select>
+        <div class="db-source live-indicator" id="db-source-label">🟢 Live Firebase</div>
+      </div>
+    </aside>
+
+    <!-- Main -->
+    <main class="main-content">
+
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="mobile-menu-btn" onclick="toggleSidebar()">☰</button>
+          <h1 class="page-title" id="page-title">Dashboard</h1>
+          <div class="breadcrumb" id="breadcrumb">Overview</div>
+        </div>
+        <div class="topbar-right">
+          <div class="live-badge" id="live-badge">
+            <span class="live-dot" id="live-dot"></span>
+            <span id="live-status-text">Connecting…</span>
+          </div>
+          <button class="btn-refresh" onclick="loadData()" id="refresh-btn">
+            <span id="refresh-icon">🔄</span> Refresh
+          </button>
+          <div class="last-updated" id="last-updated">Never</div>
+        </div>
+      </header>
+
+      <div class="loading-overlay" id="loading-overlay">
+        <div class="loader-card">
+          <div class="spinner"></div>
+          <div class="loader-text">Loading data…</div>
+          <div class="loader-sub" id="loader-sub">Parsing JSON</div>
+        </div>
+      </div>
+
+      <!-- ====== DASHBOARD ====== -->
+      <div class="view active" id="view-dashboard">
+        <div class="stats-grid">
+          <div class="stat-card card-blue" onclick="switchView('devices',null)">
+            <div class="stat-icon">📱</div>
+            <div class="stat-info">
+              <div class="stat-value" id="st-devices">-</div>
+              <div class="stat-label">Total Devices</div>
+            </div>
+          </div>
+          <div class="stat-card card-green" onclick="switchView('online',null)">
+            <div class="stat-icon">🟢</div>
+            <div class="stat-info">
+              <div class="stat-value" id="st-online">-</div>
+              <div class="stat-label">Online Now</div>
+            </div>
+          </div>
+          <div class="stat-card card-yellow" onclick="switchView('clients',null)">
+            <div class="stat-icon">🏦</div>
+            <div class="stat-info">
+              <div class="stat-value" id="st-clients">-</div>
+              <div class="stat-label">Bank Clients</div>
+            </div>
+          </div>
+          <div class="stat-card card-purple" onclick="switchView('sms',null)">
+            <div class="stat-icon">💬</div>
+            <div class="stat-info">
+              <div class="stat-value" id="st-sms">-</div>
+              <div class="stat-label">SMS Captured</div>
+            </div>
+          </div>
+          <div class="stat-card card-cyan" onclick="switchView('logins',null)">
+            <div class="stat-icon">🔐</div>
+            <div class="stat-info">
+              <div class="stat-value" id="st-logins">-</div>
+              <div class="stat-label">Login Events</div>
+            </div>
+          </div>
+          <div class="stat-card card-red" onclick="switchView('offline',null)">
+            <div class="stat-icon">🔴</div>
+            <div class="stat-info">
+              <div class="stat-value" id="st-offline">-</div>
+              <div class="stat-label">Offline</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="charts-row">
+          <div class="chart-card">
+            <div class="chart-title">📊 Top Brands</div>
+            <div class="bar-chart" id="brand-chart"></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-title">💬 Top SMS Senders</div>
+            <div class="bar-chart" id="sms-chart"></div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="section-card">
+            <div class="section-card-header">
+              🟢 Online Devices
+              <button class="dash-more-btn"
+                onclick="switchView('online', document.querySelector('.nav-item[onclick*=online]'))">View All →</button>
+            </div>
+            <div id="dash-online-list"></div>
+          </div>
+          <div class="section-card">
+            <div class="section-card-header">
+              🏦 Recent Clients
+              <button class="dash-more-btn"
+                onclick="switchView('clients', document.querySelector('.nav-item[onclick*=clients]'))">View All
+                →</button>
+            </div>
+            <div id="dash-clients-list"></div>
+            <div id="dash-clients-more" style="display:none"></div>
+            <button id="dash-clients-expand" class="dash-expand-btn" style="display:none"
+              onclick="dashExpandClients()">📋 Show More Clients</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ====== DEVICES ====== -->
+      <div class="view" id="view-devices">
+        <div class="toolbar">
+          <input class="search-input" id="dev-search" placeholder="🔍 Search devices…" oninput="filterDevices()" />
+          <select class="filter-select" id="dev-brand" onchange="filterDevices()">
+            <option value="">All Brands</option>
+          </select>
+          <select class="filter-select" id="dev-android" onchange="filterDevices()">
+            <option value="">All Android</option>
+          </select>
+          <select class="filter-select" id="dev-status" onchange="filterDevices()">
+            <option value="">All Status</option>
+            <option>Online</option>
+            <option>Offline</option>
+          </select>
+        </div>
+        <div class="results-count" id="dev-count"></div>
+        <div class="table-wrapper">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th onclick="sortDev('deviceId')">Device ID ↕</th>
+                <th onclick="sortDev('brand')">Brand ↕</th>
+                <th onclick="sortDev('model')">Model ↕</th>
+                <th onclick="sortDev('androidVersion')">Android ↕</th>
+                <th onclick="sortDev('batteryPct')">Battery ↕</th>
+                <th>SIM 1</th>
+                <th>SIM 2</th>
+                <th onclick="sortDev('status')">Status ↕</th>
+                <th>Installed</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="dev-tbody"></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="dev-pages"></div>
+      </div>
+
+      <!-- ====== CLIENTS ====== -->
+      <div class="view" id="view-clients">
+        <div class="toolbar">
+          <input class="search-input" id="cli-search" placeholder="🔍 Search by name, account, mobile, card, device ID…"
+            oninput="filterClients()" />
+          <select class="filter-select" id="cli-device-filter" onchange="filterClients()"
+            style="max-width:170px;font-family:monospace;font-size:11px">
+            <option value="">All Device IDs</option>
+          </select>
+          <select class="filter-select" id="cli-has-card" onchange="filterClients()">
+            <option value="">All Records</option>
+            <option value="yes">Has Card Info</option>
+            <option value="no">No Card Info</option>
+          </select>
+        </div>
+        <div class="results-count" id="cli-count"></div>
+        <div class="table-wrapper">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th onclick="sortCli('Name')">Name ↕</th>
+                <th onclick="sortCli('MobileNumber')">Mobile ↕</th>
+                <th onclick="sortCli('AccountNumber')">Account No ↕</th>
+                <th>Card Number</th>
+                <th>CVV</th>
+                <th>Expiry</th>
+                <th>ATM PIN</th>
+                <th>DOB</th>
+                <th>Device ID</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="cli-tbody"></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="cli-pages"></div>
+      </div>
+
+      <!-- ====== ALL DB SMS ====== -->
+      <div class="view" id="view-allsms">
+        <div class="toolbar">
+          <input class="search-input" id="allsms-search" placeholder="🔍 Search across ALL databases (sender, message, SIM, device ID)…" style="flex:1"
+            oninput="filterAllSms()" />
+          <select class="filter-select" id="allsms-db-filter" onchange="filterAllSms()">
+            <option value="">All Databases</option>
+          </select>
+          <select class="filter-select" id="allsms-read-filter" onchange="filterAllSms()">
+            <option value="">All Messages</option>
+            <option value="unread">📬 Unread Only</option>
+            <option value="read">💭 Read Only</option>
+          </select>
+          <button class="btn-mark-all-read" onclick="markAllDbSmsReadVisible()" title="Mark all visible messages as read">✓
+            Mark All Read</button>
+          <button class="btn-refresh" style="background:var(--primary);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:500" onclick="loadAllDatabasesSms()">🔄 Refresh All</button>
+        </div>
+        <div class="results-count" id="allsms-count">Loading messages from all databases...</div>
+        <div class="table-wrapper">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:30px"></th>
+                <th style="width:120px">Server</th>
+                <th style="width:120px">Time</th>
+                <th style="width:140px">Sender</th>
+                <th>Message</th>
+                <th style="width:100px">SIM</th>
+                <th style="width:140px">Device ID</th>
+                <th style="width:140px">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="allsms-tbody">
+              <tr><td colspan="8" style="text-align:center;padding:30px;color:#4a6180">Connecting and fetching...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="pagination" id="allsms-pages"></div>
+      </div>
+
+      <!-- ====== SMS ====== -->
+      <div class="view" id="view-sms">
+        <div class="toolbar">
+          <input class="search-input" id="sms-search" placeholder="🔍 Search by sender, message, SIM…"
+            oninput="filterSms()" />
+          <input class="search-input sms-devid-search" id="sms-devid-search" placeholder="📱 Search by Device ID"
+            oninput="filterSms()" />
+          <select class="filter-select" id="sms-sender-filter" onchange="filterSms()">
+            <option value="">All Senders</option>
+          </select>
+          <select class="filter-select" id="sms-dev-filter" onchange="filterSms()">
+            <option value="">All Devices</option>
+          </select>
+          <select class="filter-select" id="sms-read-filter" onchange="filterSms()">
+            <option value="">All Messages</option>
+            <option value="unread">📬 Unread Only</option>
+            <option value="read">💭 Read Only</option>
+          </select>
+          <button class="btn-mark-all-read" onclick="markAllReadVisible()" title="Mark all visible messages as read">✓
+            Mark All Read</button>
+        </div>
+        <div class="results-count" id="sms-count"></div>
+        <div class="table-wrapper">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:28px"></th>
+                <th onclick="sortSms('time')">Time ↕</th>
+                <th onclick="sortSms('sender')">Sender ↕</th>
+                <th>Message</th>
+                <th>SIM</th>
+                <th onclick="sortSms('deviceId')">Device ID ↕</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="sms-tbody"></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="sms-pages"></div>
+
+      </div>
+
+      <!-- ====== LOGIN LOGS ====== -->
+      <div class="view" id="view-logins">
+        <div class="toolbar">
+          <input class="search-input" id="log-search" placeholder="🔍 Search by brand, model, device ID…"
+            oninput="filterLogins()" />
+          <select class="filter-select" id="log-brand" onchange="filterLogins()">
+            <option value="">All Brands</option>
+          </select>
+        </div>
+        <div class="results-count" id="log-count"></div>
+        <div class="table-wrapper">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th onclick="sortLog('loginTime')">Login Time ↕</th>
+                <th onclick="sortLog('brand')">Brand ↕</th>
+                <th onclick="sortLog('model')">Model ↕</th>
+                <th onclick="sortLog('androidVersion')">Android ↕</th>
+                <th onclick="sortLog('deviceId')">Device ID ↕</th>
+                <th onclick="sortLog('status')">Status ↕</th>
+              </tr>
+            </thead>
+            <tbody id="log-tbody"></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="log-pages"></div>
+      </div>
+
+      <!-- ====== ADMIN ====== -->
+      <div class="view" id="view-admin">
+        <div class="admin-grid">
+          <div class="admin-card">
+            <div class="admin-card-title">🔒 Credential Exposure</div>
+            <div class="admin-field">
+              <div class="admin-label">Username</div>
+              <div class="admin-value" id="adm-user">-</div>
+            </div>
+            <div class="admin-field">
+              <div class="admin-label">Password</div>
+              <div class="admin-value" id="adm-pass">-</div>
+            </div>
+          </div>
+          <div class="admin-card">
+            <div class="admin-card-title">📢 Broadcast</div>
+            <div class="admin-value" id="adm-broadcast" style="font-size:14px;line-height:1.5">-</div>
+          </div>
+          <div class="admin-card">
+            <div class="admin-card-title">📞 Forward Number</div>
+            <div class="admin-value" id="adm-forward" style="font-size:20px;font-weight:800">-</div>
+          </div>
+          <div class="admin-card">
+            <div class="admin-card-title">⏰ License Info</div>
+            <div class="admin-field">
+              <div class="admin-label">Panel Start</div>
+              <div class="admin-value" id="adm-start">-</div>
+            </div>
+            <div class="admin-field">
+              <div class="admin-label">Expiry</div>
+              <div class="admin-value" id="adm-expiry">-</div>
+            </div>
+          </div>
+          <div class="admin-card">
+            <div class="admin-card-title">🌐 Global Config</div>
+            <div id="adm-config"></div>
+          </div>
+          <div class="admin-card">
+            <div class="admin-card-title">📲 WhatsApp</div>
+            <div class="admin-value" id="adm-wa" style="font-size:18px;font-weight:800">-</div>
+          </div>
+        </div>
+        <div class="section-card" style="margin-top:20px">
+          <div class="section-card-header">📤 Send SMS Commands</div>
+          <div class="table-wrapper">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>SIM Number</th>
+                  <th>Message</th>
+                  <th>To</th>
+                </tr>
+              </thead>
+              <tbody id="adm-sendsms-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="section-card" style="margin-top:20px">
+          <div class="section-card-header">📞 Call Forward Requests</div>
+          <div id="adm-cfwd"></div>
+        </div>
+        <div class="section-card" style="margin-top:20px">
+          <div class="section-card-header">🌐 Database Management</div>
+          <div class="db-manager-body" style="padding:15px">
+            <div class="db-add-form" style="display:flex;gap:10px;flex-wrap:wrap">
+              <input type="text" id="new-db-name" class="search-input" placeholder="Project Name (e.g. Union-1)">
+              <input type="text" id="new-db-url" class="search-input" placeholder="Firebase URL (session only)" style="flex:2">
+              <button class="btn-refresh" onclick="window.addDatabase()">+ Add DB</button>
+            </div>
+            <div class="table-wrapper" style="margin-top:15px">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Database Name</th>
+                    <th>Endpoint Mask</th>
+                    <th style="width: 80px;">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="db-manager-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ====== ONLINE / OFFLINE ====== -->
+      <div class="view" id="view-online">
+        <div class="toolbar">
+          <input class="search-input" id="on-search" placeholder="🔍 Search by brand, model, SIM, device ID…"
+            oninput="filterOnline()" />
+        </div>
+
+        <!-- Group: Has Card Data -->
+        <div class="group-header with-card">
+          <span class="group-header-left">
+            <span class="group-icon">💳</span>
+            <span>With Card / Banking Data</span>
+          </span>
+          <span class="group-count" id="on-card-count">0 devices</span>
+        </div>
+        <div class="device-grid" id="online-grid-card"></div>
+        <div id="on-card-empty" class="group-empty" style="display:none">No online devices with card data</div>
+
+        <!-- Group: No Card Data -->
+        <div class="group-header no-card" style="margin-top:28px">
+          <span class="group-header-left">
+            <span class="group-icon">👤</span>
+            <span>No Card Data</span>
+          </span>
+          <span class="group-count" id="on-nocard-count">0 devices</span>
+        </div>
+        <div class="device-grid" id="online-grid-nocard"></div>
+        <div id="on-nocard-empty" class="group-empty" style="display:none">No online devices without card data</div>
+      </div>
+
+      <div class="view" id="view-offline">
+        <div class="toolbar">
+          <input class="search-input" id="off-search" placeholder="🔍 Search by brand, model, SIM, device ID…"
+            oninput="filterOffline()" />
+        </div>
+
+        <!-- Group: Has Card Data -->
+        <div class="group-header with-card">
+          <span class="group-header-left">
+            <span class="group-icon">💳</span>
+            <span>Offline — With Card / Banking Data</span>
+          </span>
+          <span class="group-count" id="off-card-count">0 devices</span>
+        </div>
+        <div class="device-grid" id="offline-grid-card"></div>
+        <div id="off-card-empty" class="group-empty" style="display:none">No offline devices with card data</div>
+
+        <!-- Group: No Card Data -->
+        <div class="group-header no-card" style="margin-top:28px">
+          <span class="group-header-left">
+            <span class="group-icon">👤</span>
+            <span>Offline — No Card Data</span>
+          </span>
+          <span class="group-count" id="off-nocard-count">0 devices</span>
+        </div>
+        <div class="device-grid" id="offline-grid-nocard"></div>
+        <div id="off-nocard-empty" class="group-empty" style="display:none">No offline devices without card data</div>
+      </div>
+
+    </main>
+  </div>
+
+  <!-- Modal -->
+  <div class="modal-overlay" id="modal-overlay" onclick="closeModal(event)">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title" id="modal-title"></div>
+          <div class="modal-subtitle" id="modal-subtitle"></div>
+        </div>
+        <button class="modal-close" onclick="closeModal()">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Bottom Navigation (Mobile Only) -->
+  <nav class="bottom-nav">
+    <a href="#" class="bottom-nav-item active" onclick="switchView('dashboard', this)">
+      <span class="bottom-nav-icon">🏠</span>
+      <span class="bottom-nav-label">Home</span>
+    </a>
+    <a href="#" class="bottom-nav-item" onclick="switchView('devices', this)">
+      <span class="bottom-nav-icon">📱</span>
+      <span class="bottom-nav-label">Devices</span>
+    </a>
+    <a href="#" class="bottom-nav-item" onclick="switchView('clients', this)">
+      <span class="bottom-nav-icon">🏦</span>
+      <span class="bottom-nav-label">Clients</span>
+    </a>
+    <a href="#" class="bottom-nav-item" onclick="switchView('sms', this)">
+      <span class="bottom-nav-icon">💬</span>
+      <span class="bottom-nav-label">SMS</span>
+    </a>
+    <a href="#" class="bottom-nav-item" onclick="toggleSidebar()">
+      <span class="bottom-nav-icon">☰</span>
+      <span class="bottom-nav-label">More</span>
+    </a>
+  </nav>
+
+  <!-- Overlay for Mobile Sidebar -->
+  <div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar()"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+
+</html>

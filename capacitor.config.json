@@ -1,0 +1,46 @@
+{
+  "appId": "com.redhat.panel",
+  "appName": "Red Hat Panel",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false,
+    "allowNavigation": ["*.clerk.accounts.dev", "*.jsdelivr.net", "*.googleapis.com", "*.firebasedatabase.app", "*.firebaseio.com"]
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_icon",
+      "iconColor": "#3d7fff",
+      "sound": "notification.wav"
+    },
+    "StatusBar": {
+      "style": "Dark",
+      "backgroundColor": "#080b14"
+    },
+    "SplashScreen": {
+      "launchShowDuration": 1500,
+      "backgroundColor": "#080b14",
+      "showSpinner": true,
+      "spinnerColor": "#3d7fff",
+      "launchAutoHide": true,
+      "androidScaleType": "CENTER_CROP"
+    },
+    "Keyboard": {
+      "resize": "body",
+      "style": "dark",
+      "resizeOnFullScreen": true
+    }
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false,
+    "backgroundColor": "#080b14",
+    "appendUserAgent": "RedHatPanel/1.0",
+    "overrideUserAgent": false,
+    "buildOptions": {
+      "keystorePath": null,
+      "keystoreAlias": null
+    }
+  }
+}
