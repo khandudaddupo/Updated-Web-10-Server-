@@ -6,6 +6,9 @@ let fourthDbUrl = import.meta.env.VITE_FIREBASE_URL_4;
 let fifthDbUrl = import.meta.env.VITE_FIREBASE_URL_5;
 let sixthDbUrl = import.meta.env.VITE_FIREBASE_URL_6;
 let seventhDbUrl = import.meta.env.VITE_FIREBASE_URL_7;
+let eighthDbUrl = import.meta.env.VITE_FIREBASE_URL_8;
+let ninthDbUrl = import.meta.env.VITE_FIREBASE_URL_9;
+let tenthDbUrl = import.meta.env.VITE_FIREBASE_URL_10;
 const CLERK_PUBLISHABLE_KEY = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 
 function escapeHtml(value = '') {
@@ -54,6 +57,9 @@ function defaultDbConfigs() {
   if (fifthDbUrl) configs.push({ id: 'v5', name: 'Server 5', url: fifthDbUrl });
   if (sixthDbUrl) configs.push({ id: 'v6', name: 'Server 6', url: sixthDbUrl });
   if (seventhDbUrl) configs.push({ id: 'v7', name: 'Server 7', url: seventhDbUrl });
+  if (eighthDbUrl) configs.push({ id: 'v8', name: 'Server 8', url: eighthDbUrl });
+  if (ninthDbUrl) configs.push({ id: 'v9', name: 'Server 9', url: ninthDbUrl });
+  if (tenthDbUrl) configs.push({ id: 'v10', name: 'Server 10', url: tenthDbUrl });
   return configs;
 }
 // DB Manager State
