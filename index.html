@@ -31,6 +31,7 @@
       <img src="logo.jpg" class="app-notification-icon" alt="">
       <span class="app-notification-app">Red Hat Panel</span>
       <span class="app-notification-time" id="notif-time">now</span>
+      <button class="notif-close-btn" onclick="event.stopPropagation(); window.dismissNotification();" style="background:rgba(255,255,255,0.12);border:none;color:#fff;font-size:22px;font-weight:bold;cursor:pointer;margin-left:auto;padding:0;width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;line-height:1;opacity:0.95;transition:background 0.2s,transform 0.1s;outline:none;" onmouseover="this.style.background='rgba(255,255,255,0.25)'" onmouseout="this.style.background='rgba(255,255,255,0.12)'" onmousedown="this.style.transform='scale(0.9)'" onmouseup="this.style.transform='scale(1)'">✕</button>
     </div>
     <div class="app-notification-title" id="notif-title">New SMS</div>
     <div class="app-notification-body" id="notif-body">Message content</div>
@@ -49,12 +50,26 @@
 
   <!-- Auth Screen -->
   <div id="auth-container" class="auth-screen">
-    <div class="animated-bg">
-      <div class="blob blob-1"></div>
-      <div class="blob blob-2"></div>
-      <div class="blob blob-3"></div>
-      <div class="grid-mesh"></div>
-      <div class="particles" id="particles-js"></div>
+    <div class="animated-bg" style="position:absolute;inset:0;background:#050811;z-index:1;overflow:hidden;">
+      <!-- Glowing Red Biohazard Cyberpunk SVG Background -->
+      <div class="biohazard-bg-wrap" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:75vmin;height:75vmin;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:1;opacity:0.09;">
+        <svg viewBox="0 0 100 100" style="width:100%;height:100%;fill:none;stroke:#ff2e63;stroke-width:1.8;filter:drop-shadow(0 0 25px rgba(255,46,99,0.75));">
+          <!-- Outer circle constructs -->
+          <circle cx="50" cy="50" r="46" stroke="#ff2e63" stroke-width="0.5" stroke-dasharray="3,3" />
+          <circle cx="50" cy="50" r="41" stroke="#ff2e63" stroke-width="0.8" />
+          <!-- Inner circle construct -->
+          <circle cx="50" cy="50" r="16" stroke="#ff2e63" stroke-width="1.5" />
+          <circle cx="50" cy="50" r="10" stroke="#ff2e63" stroke-width="0.5" stroke-dasharray="2,2" />
+          <!-- Three overlapping Biohazard rings -->
+          <path d="M50 21 A18 18 0 0 0 32 39 A18 18 0 0 0 50 57 A18 18 0 0 0 68 39 A18 18 0 0 0 50 21 Z" stroke="#ff2e63" stroke-width="2" />
+          <path d="M33.5 49.5 A18 18 0 0 0 51.5 67.5 A18 18 0 0 0 69.5 49.5 A18 18 0 0 0 51.5 31.5 A18 18 0 0 0 33.5 49.5 Z" stroke="#ff2e63" stroke-width="2" transform="rotate(120, 50, 50)" />
+          <path d="M33.5 49.5 A18 18 0 0 0 51.5 67.5 A18 18 0 0 0 69.5 49.5 A18 18 0 0 0 51.5 31.5 A18 18 0 0 0 33.5 49.5 Z" stroke="#ff2e63" stroke-width="2" transform="rotate(240, 50, 50)" />
+          <!-- Center cutout rings -->
+          <circle cx="50" cy="50" r="23" stroke="#ff2e63" stroke-width="1" stroke-dasharray="5,5" />
+        </svg>
+      </div>
+      <!-- Live matrix rain canvas -->
+      <canvas id="matrix-canvas" style="position:absolute;inset:0;width:100%;height:100%;z-index:2;display:block;opacity:0.62;"></canvas>
     </div>
     <div class="auth-card">
       <div class="auth-logo-section">
@@ -599,6 +614,122 @@
   <div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar()"></div>
 
   <script type="module" src="app.js"></script>
+  <script>
+    (function() {
+      const canvas = document.getElementById('matrix-canvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+
+      let width = canvas.width = window.innerWidth;
+      let height = canvas.height = window.innerHeight;
+
+      // Offscreen canvas to pre-render the faint background grid of 0s and 1s
+      const bgCanvas = document.createElement('canvas');
+      const bgCtx = bgCanvas.getContext('2d');
+      const fontSize = 16;
+
+      function generateBgGrid() {
+        bgCanvas.width = width;
+        bgCanvas.height = height;
+        bgCtx.fillStyle = '#050811';
+        bgCtx.fillRect(0, 0, width, height);
+
+        bgCtx.fillStyle = 'rgba(102, 0, 4, 0.08)'; // Very faint dark red background grid
+        bgCtx.font = `bold ${fontSize}px monospace`;
+
+        const cols = Math.floor(width / fontSize) + 1;
+        const rows = Math.floor(height / fontSize) + 1;
+        for (let i = 0; i < cols; i++) {
+          for (let j = 0; j < rows; j++) {
+            const char = Math.random() > 0.5 ? '1' : '0';
+            bgCtx.fillText(char, i * fontSize, j * fontSize);
+          }
+        }
+      }
+
+      let columns = [];
+
+      function initColumns() {
+        const numColumns = Math.floor(width / fontSize) + 1;
+        columns = [];
+        for (let i = 0; i < numColumns; i++) {
+          const chars = [];
+          for (let j = 0; j < 25; j++) {
+            chars.push(Math.random() > 0.5 ? '1' : '0');
+          }
+          columns.push({
+            y: Math.random() * -300,
+            speed: 0.6 + Math.random() * 0.9,
+            chars: chars
+          });
+        }
+      }
+
+      // Listen for window resize
+      window.addEventListener('resize', () => {
+        width = canvas.width = window.innerWidth;
+        height = canvas.height = window.innerHeight;
+        generateBgGrid();
+        initColumns();
+      });
+
+      generateBgGrid();
+      initColumns();
+
+      function draw() {
+        // Draw pre-rendered faint static background grid
+        ctx.drawImage(bgCanvas, 0, 0);
+
+        // Draw each falling column as a contiguous vertical chain
+        for (let i = 0; i < columns.length; i++) {
+          // Filter columns to match density in the reference image (not fully packed)
+          if (i % 3 === 0) continue;
+
+          const col = columns[i];
+          const x = i * fontSize;
+          const chainLength = 16;
+
+          // Draw the continuous chain of falling binary digits
+          for (let j = 0; j < chainLength; j++) {
+            const charY = Math.floor(col.y - (j * fontSize));
+            if (charY < -20 || charY > height + 20) continue;
+
+            const charIndex = Math.abs(Math.floor(charY / fontSize)) % col.chars.length;
+            const char = col.chars[charIndex];
+
+            // Leading head is bright red; following body fades out progressively
+            if (j === 0) {
+              ctx.fillStyle = '#ff2e63'; // Bright leading head
+            } else {
+              const alpha = 1 - (j / chainLength);
+              ctx.fillStyle = `rgba(179, 0, 12, ${alpha * 0.95})`; // Sleek dark red flow
+            }
+            ctx.font = `bold ${fontSize}px monospace`;
+            ctx.fillText(char, x, charY);
+          }
+
+          // Randomly mutate characters inside the active stream
+          if (Math.random() > 0.94) {
+            const idx = Math.floor(Math.random() * col.chars.length);
+            col.chars[idx] = Math.random() > 0.5 ? '1' : '0';
+          }
+
+          // Move down (highly balanced flowing speed)
+          col.y += col.speed * fontSize * 0.22;
+
+          // Reset column when entire chain leaves viewport
+          if (col.y - (chainLength * fontSize) > height) {
+            col.y = -50 - (Math.random() * 150);
+            col.speed = 0.6 + Math.random() * 0.9;
+          }
+        }
+
+        requestAnimationFrame(draw);
+      }
+
+      draw();
+    })();
+  </script>
 </body>
 
 </html>

